@@ -372,7 +372,7 @@ jobs:
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.macos_build == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: macos-26-intel
     # A cold optimized build can exceed 30 minutes (#404).
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -416,6 +416,21 @@ jobs:
         with:
           path: .build
           key: ${{ steps.swift-release-cache.outputs.cache-primary-key }}
+      - name: Match the release test locale
+        run: |
+          defaults write -g AppleLocale zh_CN
+          defaults write -g AppleMetricUnits -bool true
+          defaults write -g AppleMeasurementUnits Centimeters
+          defaults write -g AppleTemperatureUnit Celsius
+      - name: Build Intel Release tests outside the app cache
+        timeout-minutes: 45
+        run: swift build --scratch-path "$RUNNER_TEMP/release-tests" -c release --build-tests -Xswiftc -enable-testing
+      - name: Check optimized localization table reads
+        timeout-minutes: 5
+        run: swift test --scratch-path "$RUNNER_TEMP/release-tests" -c release --no-parallel --skip-build --filter LocalizationTests.builtInLanguagesSkipTables
+      - name: Run Intel Release tests before tagging
+        timeout-minutes: 15
+        run: bash scripts/ci_swift_test.sh --scratch-path "$RUNNER_TEMP/release-tests" -c release --no-parallel --skip SnapshotTests --skip-build
 
   ci:
     needs: [changes, nas-safety, linux-core, website, windows-core, windows-rust-test, windows-installer, macos-test, macos-release]
