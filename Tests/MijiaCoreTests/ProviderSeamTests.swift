@@ -205,6 +205,7 @@ struct ProviderSeamTests {
         await provider.setPollingContext(PollingContext(systemActive: true))
 
         await pongGate.waitUntilParked()
+        await firstSocket.waitUntilSent(type: "ping")
         #expect(await firstSocket.sentTypes().contains("ping"))
 
         await pongGate.release()
@@ -335,6 +336,7 @@ private actor ScriptedHandshakeSocket: HAWebSocketConnection {
     private var sent: [String] = []
     private let autoReplyRegistries: Bool
     private var waiter: CheckedContinuation<Data, Error>?
+    private var sentTypeWaiters: [(type: String, cont: CheckedContinuation<Void, Never>)] = []
     private var isCancelled = false
 
     init(frames: [String], autoReplyRegistries: Bool = false) {
@@ -347,8 +349,20 @@ private actor ScriptedHandshakeSocket: HAWebSocketConnection {
     func send(_ text: String) async throws {
         guard !isCancelled else { throw CancellationError() }
         sent.append(text)
+        let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        if let sentType = obj?["type"] as? String, !sentTypeWaiters.isEmpty {
+            var remaining: [(type: String, cont: CheckedContinuation<Void, Never>)] = []
+            for entry in sentTypeWaiters {
+                if entry.type == sentType {
+                    entry.cont.resume()
+                } else {
+                    remaining.append(entry)
+                }
+            }
+            sentTypeWaiters = remaining
+        }
         guard autoReplyRegistries,
-              let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let obj,
               let id = obj["id"] as? Int,
               (1...5).contains(id) else {
             return
@@ -381,6 +395,17 @@ private actor ScriptedHandshakeSocket: HAWebSocketConnection {
         Task { await self.markCancelled() }
     }
 
+    func waitUntilSent(type: String) async {
+        if isCancelled || sentTypes().contains(type) { return }
+        await withCheckedContinuation { cont in
+            if isCancelled || sentTypes().contains(type) {
+                cont.resume()
+            } else {
+                sentTypeWaiters.append((type, cont))
+            }
+        }
+    }
+
     func sentTypes() -> [String] {
         sent.compactMap { raw in
             (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])?["type"] as? String
@@ -391,6 +416,11 @@ private actor ScriptedHandshakeSocket: HAWebSocketConnection {
         isCancelled = true
         waiter?.resume(throwing: CancellationError())
         waiter = nil
+        let pendingSent = sentTypeWaiters
+        sentTypeWaiters.removeAll()
+        for entry in pendingSent {
+            entry.cont.resume()
+        }
     }
 }
 

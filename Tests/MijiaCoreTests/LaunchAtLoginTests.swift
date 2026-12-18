@@ -40,10 +40,13 @@ struct LaunchAtLoginTests {
 
     @MainActor
     static func makeStore(_ name: String) -> HomeStore {
-        HomeStore(
+        let store = HomeStore(
             provider: MockHomeProvider(snapshot: SynthesizedHome(devices: [], scenes: [])),
             defaultsSuiteName: "test.launchAtLogin.\(name).\(UUID().uuidString)"
         )
+        // Guard non-timeout tests against 5s deadline flakes on saturated CI runners.
+        store.launchAtLoginReader.timeout = .seconds(30)
+        return store
     }
 
     @Test("New users register when they leave the connect step unless they cleared the checkbox")
