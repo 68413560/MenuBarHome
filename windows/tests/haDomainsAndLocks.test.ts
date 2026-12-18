@@ -685,6 +685,369 @@ describe("Home Assistant domain synthesis & golden fixtures", () => {
   });
 });
 
+describe("Xiaomi plug primary switch mapping (#705)", () => {
+  const cucoV3SwitchInfo: Record<string, { original: string; key: string; suffix: string }> = {
+    "switch.cuco_v3_abcd_switch": { original: "开关", key: "switch", suffix: "开关" },
+    "switch.cuco_v3_abcd_physical_control_locked": { original: "Physical Control Locked", key: "physical_control_locked", suffix: "物理控制锁" },
+    "switch.cuco_v3_abcd_indicator_light": { original: "Indicator Light", key: "indicator_light", suffix: "指示灯" },
+    "switch.cuco_v3_abcd_on": { original: "充电保护 开关", key: "charging_protection.on", suffix: "充电保护 开关" },
+    "switch.cuco_v3_abcd_status": { original: "状态，true：启用中；false：未启用", key: "cycle.status", suffix: "状态，true：启用中；false：未启用" },
+    "switch.cuco_v3_abcd_on_2": { original: "快捷倒计时关闭 倒计时关闭 开关", key: "quick_countdown.on", suffix: "快捷倒计时关闭 倒计时关闭 开关" },
+    "switch.cuco_v3_abcd_on_3": { original: "最大功率限制 开关", key: "max_power_limit.on", suffix: "最大功率限制 开关" },
+    "switch.cuco_v3_abcd_on_4": { original: "过度用电提醒 开关", key: "over_use_ele_alert.on", suffix: "过度用电提醒 开关" },
+  };
+  const cucoV3DefaultOrder = Object.keys(cucoV3SwitchInfo);
+
+  function cucoV3Home(order: readonly string[], includeMetadata = true, deviceName = "电热蚊香液", model = "cuco.plug.v3") {
+    return HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "cuco-plugin", name: deviceName, model }],
+      entities: order.map((id) => {
+        const info = includeMetadata ? cucoV3SwitchInfo[id] : undefined;
+        return {
+          entity_id: id,
+          device_id: "cuco-plugin",
+          ...(info ? { original_name: info.original, translation_key: info.key } : {}),
+        };
+      }),
+      states: order.map((id) => {
+        const info = includeMetadata ? cucoV3SwitchInfo[id] : undefined;
+        return {
+          entity_id: id,
+          state: id === "switch.cuco_v3_abcd_switch" ? "on" : "off",
+          attributes: info ? { friendly_name: `${deviceName} ${info.suffix}` } : {},
+        };
+      }),
+    });
+  }
+
+  function plugOf(home: ReturnType<typeof HomeAssistantSynthesizer.synthesize>, id = "cuco-plugin") {
+    const device = home.devices.find((item) => item.id === id);
+    assert.ok(device, `device ${id} synthesized`);
+    assert.equal(device.kind.kind, "plug");
+    if (device.kind.kind !== "plug") throw new Error("expected plug");
+    return { device, plug: device.kind };
+  }
+
+  it("maps only the main switch and keeps quick countdown in 更多设置", () => {
+    const home = cucoV3Home(cucoV3DefaultOrder);
+    const { device, plug } = plugOf(home);
+    assert.equal(plug.switchEntityId, "switch.cuco_v3_abcd_switch");
+    assert.equal(plug.isOn, true);
+    assert.equal(plug.childLockEntityId, "switch.cuco_v3_abcd_physical_control_locked");
+    assert.equal(plug.isChildLocked, false);
+    const facetIds = (home.deviceFacets?.[device.id] ?? []).map((facet) => facet.id);
+    assert.ok(facetIds.includes("switch.cuco_v3_abcd_on_2"));
+    assert.ok(!facetIds.includes("switch.cuco_v3_abcd_switch"));
+    assert.ok(!facetIds.includes("switch.cuco_v3_abcd_physical_control_locked"));
+  });
+
+  it("still picks the main switch when reordered or missing metadata", () => {
+    const shuffledOrder = [
+      "switch.cuco_v3_abcd_on_2", "switch.cuco_v3_abcd_on_3", "switch.cuco_v3_abcd_on_4",
+      "switch.cuco_v3_abcd_on", "switch.cuco_v3_abcd_status",
+      "switch.cuco_v3_abcd_physical_control_locked", "switch.cuco_v3_abcd_indicator_light",
+      "switch.cuco_v3_abcd_switch",
+    ];
+    for (const includeMetadata of [true, false]) {
+      const home = cucoV3Home(shuffledOrder, includeMetadata);
+      const { device, plug } = plugOf(home);
+      assert.equal(plug.switchEntityId, "switch.cuco_v3_abcd_switch");
+      assert.equal(plug.isOn, true);
+      assert.equal(plug.childLockEntityId, "switch.cuco_v3_abcd_physical_control_locked");
+      const facetIds = (home.deviceFacets?.[device.id] ?? []).map((facet) => facet.id);
+      assert.ok(facetIds.includes("switch.cuco_v3_abcd_on_2"));
+    }
+  });
+
+  it("ranks xiaomi_home on_p_<siid>_<piid> switches with the siid 2 property first", () => {
+    const orders = [
+      ["switch.cuco_v3_abcd_on_p_8_1", "switch.cuco_v3_abcd_on_p_4_1", "switch.cuco_v3_abcd_on_p_13_1", "switch.cuco_v3_abcd_on_p_2_1"],
+      ["switch.cuco_v3_abcd_on_p_4_1", "switch.cuco_v3_abcd_on_p_2_1", "switch.cuco_v3_abcd_on_p_13_1", "switch.cuco_v3_abcd_on_p_8_1"],
+    ];
+    for (const order of orders) {
+      const home = HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "cuco-plugin", name: "电热蚊香液", model: "cuco.plug.v3" }],
+        entities: order.map((entityId) => ({ entity_id: entityId, device_id: "cuco-plugin" })),
+        states: order.map((entityId) => ({
+          entity_id: entityId,
+          state: entityId === "switch.cuco_v3_abcd_on_p_2_1" ? "on" : "off",
+          attributes: {},
+        })),
+      });
+      const { plug } = plugOf(home);
+      assert.equal(plug.switchEntityId, "switch.cuco_v3_abcd_on_p_2_1");
+      assert.equal(plug.isOn, true);
+    }
+
+    const explicitMain = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "cuco-plugin", name: "电热蚊香液", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.cuco_v3_abcd_on_p_8_1", device_id: "cuco-plugin" },
+        { entity_id: "switch.cuco_v3_abcd_switch", device_id: "cuco-plugin" },
+      ],
+      states: [
+        { entity_id: "switch.cuco_v3_abcd_on_p_8_1", state: "on", attributes: {} },
+        { entity_id: "switch.cuco_v3_abcd_switch", state: "off", attributes: {} },
+      ],
+    });
+    const { plug } = plugOf(explicitMain);
+    assert.equal(plug.switchEntityId, "switch.cuco_v3_abcd_switch");
+    assert.equal(plug.isOn, false);
+  });
+
+  it("uses original_name or stripped friendly_name when entity ids are renamed", () => {
+    const deviceName = "电热蚊香液";
+    for (const useOriginalName of [true, false]) {
+      const mainId = "switch.kai_guan";
+      const auxId = "switch.kai_guan_2";
+      const home = HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "cuco-plugin", name: deviceName, model: "cuco.plug.v3" }],
+        entities: [auxId, mainId].map((entityId) => ({
+          entity_id: entityId,
+          device_id: "cuco-plugin",
+          ...(useOriginalName
+            ? {
+                original_name:
+                  entityId === mainId ? "开关" : "快捷倒计时关闭 倒计时关闭 开关",
+              }
+            : {}),
+          translation_key: "on",
+        })),
+        states: [
+          {
+            entity_id: auxId,
+            state: "off",
+            attributes: useOriginalName
+              ? {}
+              : { friendly_name: `${deviceName} 快捷倒计时关闭 倒计时关闭 开关` },
+          },
+          {
+            entity_id: mainId,
+            state: "on",
+            attributes: useOriginalName ? {} : { friendly_name: `${deviceName} 开关` },
+          },
+        ],
+      });
+      const { device, plug } = plugOf(home);
+      assert.equal(plug.switchEntityId, mainId);
+      assert.equal(plug.isOn, true);
+      const facetIds = (home.deviceFacets?.[device.id] ?? []).map((facet) => facet.id);
+      assert.ok(facetIds.includes(auxId));
+    }
+  });
+
+  it("does not falsely exclude user-named single-switch plugs", () => {
+    for (const deviceName of ["充电器插座", "倒计时插座"]) {
+      const entityId = "switch.charger_plug";
+      const home = HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "charger-plug", name: deviceName, model: "cuco.plug.v3" }],
+        entities: [{ entity_id: entityId, device_id: "charger-plug" }],
+        states: [{ entity_id: entityId, state: "on", attributes: { friendly_name: `${deviceName} 开关` } }],
+      });
+      const { plug } = plugOf(home, "charger-plug");
+      assert.equal(plug.switchEntityId, entityId);
+      assert.equal(plug.isOn, true);
+    }
+  });
+
+  it("keeps an explicit device_class outlet ahead of auxiliary-looking entity ids", () => {
+    const home = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "outlet", name: "书房插座", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.cuco_v3_abcd_switch", device_id: "outlet" },
+        { entity_id: "switch.indicator_lamp", device_id: "outlet" },
+      ],
+      states: [
+        { entity_id: "switch.cuco_v3_abcd_switch", state: "on", attributes: {} },
+        { entity_id: "switch.indicator_lamp", state: "off", attributes: { device_class: "outlet" } },
+      ],
+    });
+    const { plug } = plugOf(home, "outlet");
+    assert.equal(plug.switchEntityId, "switch.indicator_lamp");
+    assert.equal(plug.isOn, false);
+  });
+
+  it("keeps user-renamed outlets with device_class outlet", () => {
+    for (const entityId of ["switch.commuter_charger", "switch.indicator_lamp", "switch.child_locksmith"]) {
+      const home = HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "outlet", name: "Outlet", model: "cuco.plug.v3" }],
+        entities: [{ entity_id: entityId, device_id: "outlet" }],
+        states: [{ entity_id: entityId, state: "on", attributes: { device_class: "outlet" } }],
+      });
+      const { plug } = plugOf(home, "outlet");
+      assert.equal(plug.switchEntityId, entityId);
+      assert.equal(plug.isOn, true);
+    }
+  });
+
+  it("matches child lock on plural/singular physical-control-lock and child_lock translation keys", () => {
+    for (const [translationKey, entityId] of [
+      ["physical_controls_locked", "switch.plug_flag"],
+      ["physical_control_locked", "switch.plug_flag"],
+      ["child_lock", "switch.plug_lock"],
+    ] as const) {
+      const home = HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "plug", name: "书房插座", model: "cuco.plug.v3" }],
+        entities: [
+          { entity_id: "switch.plug_switch", device_id: "plug" },
+          { entity_id: entityId, device_id: "plug", translation_key: translationKey },
+        ],
+        states: [
+          { entity_id: "switch.plug_switch", state: "on", attributes: { device_class: "outlet" } },
+          { entity_id: entityId, state: "on", attributes: {} },
+        ],
+      });
+      const { plug } = plugOf(home, "plug");
+      assert.equal(plug.switchEntityId, "switch.plug_switch");
+      assert.equal(plug.childLockEntityId, entityId);
+      assert.equal(plug.isChildLocked, true);
+    }
+  });
+
+  it("strips the device name from original_name and room-prefixed labels before excluding switches", () => {
+    const englishHome = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "countdown-plug", name: "Countdown Plug", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.bedroom_relay", device_id: "countdown-plug", original_name: "Countdown Plug" },
+      ],
+      states: [
+        { entity_id: "switch.bedroom_relay", state: "on", attributes: { friendly_name: "Countdown Plug" } },
+      ],
+    });
+    const { plug: englishPlug } = plugOf(englishHome, "countdown-plug");
+    assert.equal(englishPlug.switchEntityId, "switch.bedroom_relay");
+    assert.equal(englishPlug.isOn, true);
+
+    const roomPrefixedHome = HomeAssistantSynthesizer.synthesize({
+      areas: [{ area_id: "bedroom", name: "卧室" }],
+      devices: [{ id: "room-plug", area_id: "bedroom", name: "卧室 倒计时插座", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.room_relay", device_id: "room-plug", original_name: "卧室 倒计时插座 开关" },
+      ],
+      states: [
+        { entity_id: "switch.room_relay", state: "on", attributes: { friendly_name: "卧室 倒计时插座 开关" } },
+      ],
+    });
+    const { plug: roomPlug } = plugOf(roomPrefixedHome, "room-plug");
+    assert.equal(roomPlug.switchEntityId, "switch.room_relay");
+  });
+
+  it("preserves sensor fallback when a plug switch is disabled and skips stateless switches", () => {
+    const fallbackHome = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "plug-temp", name: "书房插座", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.cuco_v3_abcd_switch", device_id: "plug-temp", disabled_by: "user" },
+        { entity_id: "sensor.cuco_v3_abcd_temperature", device_id: "plug-temp" },
+      ],
+      states: [
+        { entity_id: "sensor.cuco_v3_abcd_temperature", state: "29.5", attributes: { device_class: "temperature" } },
+      ],
+    });
+    const sensorDevice = fallbackHome.devices.find((item) => item.id === "plug-temp");
+    assert.ok(sensorDevice, "sensor fallback device synthesized");
+    assert.equal(sensorDevice.kind.kind, "sensor");
+    if (sensorDevice.kind.kind === "sensor") {
+      assert.equal(sensorDevice.kind.temperature, 29.5);
+    }
+
+    const statelessHome = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "plug-live", name: "书房插座", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.cuco_v3_abcd_switch", device_id: "plug-live" },
+        { entity_id: "switch.cuco_v3_abcd_main", device_id: "plug-live" },
+        { entity_id: "switch.cuco_v3_abcd_child_lock", device_id: "plug-live" },
+        { entity_id: "switch.cuco_v3_abcd_physical_control_locked", device_id: "plug-live" },
+      ],
+      states: [
+        { entity_id: "switch.cuco_v3_abcd_main", state: "on", attributes: {} },
+        { entity_id: "switch.cuco_v3_abcd_physical_control_locked", state: "on", attributes: {} },
+      ],
+    });
+    const { plug: livePlug } = plugOf(statelessHome, "plug-live");
+    assert.equal(livePlug.switchEntityId, "switch.cuco_v3_abcd_main");
+    assert.equal(livePlug.childLockEntityId, "switch.cuco_v3_abcd_physical_control_locked");
+    assert.equal(livePlug.isChildLocked, true);
+  });
+
+  it("tie-breaks tier-1 on_p_<siid>_<piid> switches by lowest siid", () => {
+    const home = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "cuco-tie", name: "电热蚊香液", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.cuco_v3_abcd_on_p_8_1", device_id: "cuco-tie", original_name: "开关" },
+        { entity_id: "switch.cuco_v3_abcd_on_p_2_1", device_id: "cuco-tie", original_name: "开关" },
+      ],
+      states: [
+        { entity_id: "switch.cuco_v3_abcd_on_p_8_1", state: "off", attributes: {} },
+        { entity_id: "switch.cuco_v3_abcd_on_p_2_1", state: "on", attributes: {} },
+      ],
+    });
+    const { plug } = plugOf(home, "cuco-tie");
+    assert.equal(plug.switchEntityId, "switch.cuco_v3_abcd_on_p_2_1");
+    assert.equal(plug.isOn, true);
+  });
+
+  it("protects device-name tokens in primary switch entity IDs and keeps ordering transitive", () => {
+    const countdownPlugHome = HomeAssistantSynthesizer.synthesize({
+      areas: [],
+      devices: [{ id: "cd-plug", name: "Countdown Plug", model: "cuco.plug.v3" }],
+      entities: [
+        { entity_id: "switch.countdown_plug_quick_countdown", device_id: "cd-plug" },
+        {
+          entity_id: "switch.countdown_plug",
+          device_id: "cd-plug",
+          original_name: "Switch",
+          translation_key: "switch",
+        },
+      ],
+      states: [
+        { entity_id: "switch.countdown_plug_quick_countdown", state: "off", attributes: {} },
+        { entity_id: "switch.countdown_plug", state: "on", attributes: {} },
+      ],
+    });
+    const { plug: countdownPlug } = plugOf(countdownPlugHome, "cd-plug");
+    assert.equal(countdownPlug.switchEntityId, "switch.countdown_plug");
+    assert.equal(countdownPlug.isOn, true);
+
+    const permutations = [
+      ["switch.plug_on_p_8_1", "switch.plug_switch", "switch.plug_on_p_2_1"],
+      ["switch.plug_on_p_8_1", "switch.plug_on_p_2_1", "switch.plug_switch"],
+      ["switch.plug_switch", "switch.plug_on_p_8_1", "switch.plug_on_p_2_1"],
+      ["switch.plug_on_p_2_1", "switch.plug_on_p_8_1", "switch.plug_switch"],
+    ];
+    for (const order of permutations) {
+      const home = HomeAssistantSynthesizer.synthesize({
+        areas: [],
+        devices: [{ id: "perm-plug", name: "插座", model: "cuco.plug.v3" }],
+        entities: order.map((entityId) => ({
+          entity_id: entityId,
+          device_id: "perm-plug",
+          original_name: "开关",
+        })),
+        states: order.map((entityId) => ({
+          entity_id: entityId,
+          state: entityId === "switch.plug_switch" ? "on" : "off",
+          attributes: {},
+        })),
+      });
+      const { plug } = plugOf(home, "perm-plug");
+      assert.equal(plug.switchEntityId, "switch.plug_switch");
+      assert.equal(plug.isOn, true);
+    }
+  });
+});
+
 describe("HA service mapping, subpath identity, and cache round-trip", () => {
   it("maps humidifier, water_heater, valve, media_player, input_boolean, button scene, and facet writes while rejecting lock", () => {
     // Humidifier
