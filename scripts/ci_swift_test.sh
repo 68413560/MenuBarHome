@@ -16,7 +16,8 @@ evaluate_swift_test_log() {
     summary_verdict="$(awk '
         /(^|◇ )Test run started\./ { pending_target = 1; next }
         /Test run with [0-9]+ tests?/ {
-            summaries++
+            match($0, /with [0-9]+/)
+            tests += substr($0, RSTART + 5, RLENGTH - 5)
             pending_target = 0
             if ($0 !~ /Test run with [0-9]+ tests?( in [0-9]+ suites?)? passed/) {
                 failed = 1
@@ -25,7 +26,7 @@ evaluate_swift_test_log() {
         }
         /✘ Test |recorded an issue/ { failed = 1 }
         END {
-            print (summaries > 0 && !failed && !pending_target) ? "pass" : "fail"
+            print (tests > 0 && !failed && !pending_target) ? "pass" : "fail"
         }
     ' "$log_file")"
 
@@ -43,12 +44,48 @@ evaluate_swift_test_log() {
     return 1
 }
 
+# With SWIFT_TEST_DIRECT=1, start the already built test bundle the way `swift test` does, but without `swift test`:
+# that reloads the package and asks Xcode for the same paths again, 13 s (up to 34 s) before the first test in CI.
+# Sets direct_command, or returns 1 so the caller falls back to `swift test`.
+direct_test_command() {
+    local developer platform helper bundle arg
+    local -a selection=()
+    for arg in "$@"; do
+        [ "$arg" = "--skip-build" ] || selection+=("$arg")
+    done
+    developer="$(xcode-select -p 2>/dev/null)" || return 1
+    platform="$developer/Platforms/MacOSX.platform/Developer"
+    helper="$developer/Toolchains/XcodeDefault.xctoolchain/usr/libexec/swift/pm/swiftpm-testing-helper"
+    bundle=".build/debug/MenuBarMijiaPackageTests.xctest/Contents/MacOS/MenuBarMijiaPackageTests"
+    if [ ! -x "$helper" ] || [ ! -x "$bundle" ]; then
+        echo "::warning::no built test bundle or testing helper; using swift test"
+        return 1
+    fi
+    if grep -rqE '(: *|, *)XCTestCase' Tests --include='*.swift'; then
+        echo "::warning::the helper only runs Swift Testing tests and Tests/ has an XCTestCase; using swift test"
+        return 1
+    fi
+    direct_command=(
+        env
+        "DYLD_FRAMEWORK_PATH=$platform/Library/Frameworks" "DYLD_LIBRARY_PATH=$platform/usr/lib"
+        "$helper" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing ${selection[@]+"${selection[@]}"}
+    )
+}
+
+# Swift Testing starts every test at once by default. 1,600 tests then queue for one main actor, and on a busy
+# runner waits of 30 s expired although nothing was broken. The cap costs about 1.5 s per CI run.
+export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-16}"
+
 stall_seconds="${SWIFT_TEST_STALL_SECONDS:-300}"
 tick=1
 log="$(mktemp "${TMPDIR:-/tmp}/swift-test.XXXXXX")"
 echo "swift test log: $log"
 
-script -q /dev/null swift test "$@" >"$log" 2>&1 &
+run_command=(swift test "$@")
+if [ "${SWIFT_TEST_DIRECT:-0}" = "1" ] && direct_test_command "$@"; then
+    run_command=("${direct_command[@]}")
+fi
+script -q /dev/null "${run_command[@]}" >"$log" 2>&1 &
 test_pid=$!
 tail -n +1 -f "$log" &
 tail_pid=$!
